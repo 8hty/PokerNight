@@ -10,12 +10,42 @@ const EMAIL = 'group@pokernight.app'; // the one shared account
 const ADMIN = 'admin@pokernight.app'; // only this one can remove things
 
 let fb;
+let accessButton;
+
+const isAdmin = () => fb?.auth?.currentUser?.email === ADMIN;
+window.pokerIsAdmin = isAdmin;
+
+function refreshAccess() {
+  const email = fb?.auth?.currentUser?.email;
+  const admin = email === ADMIN;
+  if (accessButton) accessButton.textContent = admin ? 'Admin access' : email ? 'Group access' : 'Sign in';
+  $('clear').hidden = !admin;
+  render();
+
+  // Update the open leaderboard/profile immediately when the role changes.
+  if (currentLeaderboardData && !panel.hidden) {
+    if (currentProfileId && currentLeaderboardData.players[currentProfileId]) {
+      showProfile(currentLeaderboardData, currentProfileId);
+    } else {
+      showList(currentLeaderboardData);
+    }
+  }
+}
+
 async function load() {
   if (fb) return;
   const url = n => `https://www.gstatic.com/firebasejs/12.0.0/firebase-${n}.js`;
   const [app, auth, fs] = await Promise.all(['app', 'auth', 'firestore-lite'].map(n => import(url(n))));
   const a = app.initializeApp(config);
-  fb = { ...fs, auth: auth.getAuth(a), signIn: auth.signInWithEmailAndPassword, ref: fs.doc(fs.getFirestore(a), 'club', 'data') };
+  fb = {
+    ...fs,
+    auth: auth.getAuth(a),
+    signIn: auth.signInWithEmailAndPassword,
+    signOut: auth.signOut,
+    onAuthStateChanged: auth.onAuthStateChanged,
+    ref: fs.doc(fs.getFirestore(a), 'club', 'data')
+  };
+  fb.onAuthStateChanged(fb.auth, refreshAccess);
 }
 
 // Everything lives in one record: 1 read to view, 1 write to save
@@ -43,6 +73,24 @@ async function adminLogin() {
   if (!password) return false;
   await fb.signIn(fb.auth, ADMIN, password);
   return true;
+}
+
+async function manageAccess() {
+  await fb.auth.authStateReady();
+  const current = fb.auth.currentUser;
+  const choice = prompt(
+    'Choose access:\n1. Group access (add players and edit starting totals)\n2. Admin access (includes deletion)\n3. Sign out',
+    current?.email === ADMIN ? '2' : '1'
+  );
+  if (choice === '1') {
+    if (current?.email === ADMIN) alert('You already have admin access.');
+    else await login();
+  } else if (choice === '2') {
+    await adminLogin();
+  } else if (choice === '3' && current) {
+    await fb.signOut(fb.auth);
+  }
+  refreshAccess();
 }
 
 const run = fn => async () => {
@@ -121,6 +169,8 @@ async function save() {
 // Players screen
 const panel = el('div', { className: 'overlay', hidden: true });
 const box = el('div', { className: 'clock' });
+let currentLeaderboardData = null;
+let currentProfileId = null;
 panel.append(box);
 document.body.append(panel);
 
@@ -162,22 +212,27 @@ function nightCard(data, key) {
   const list = Object.entries(data.nights[key])
     .map(([id, net]) => ({ name: data.players[id]?.name || 'Removed player', net }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return el('details', { className: 'card' },
+  const card = el('details', { className: 'card' },
     el('summary', { textContent: `${day(+key.slice(1))}, ${list.length} players`, style: 'cursor:pointer' }),
-    ...list.map(r => row(r.name, signed(r.net), tone(r.net))),
-    confirmTap(el('button', { textContent: 'Delete night', className: 'soft', style: 'margin-top:10px' }), () => true, run(async () => {
+    ...list.map(r => row(r.name, signed(r.net), tone(r.net))));
+  if (isAdmin()) {
+    card.append(confirmTap(el('button', { textContent: 'Delete night', className: 'soft', style: 'margin-top:10px' }), () => true, run(async () => {
       if (!await adminLogin()) return;
       await fb.updateDoc(fb.ref, { [`nights.${key}`]: fb.deleteField() });
       delete data.nights[key];
       showList(data);
     }), 'Tap again'));
+  }
+  return card;
 }
 
 function showList(data) {
+  currentLeaderboardData = data;
+  currentProfileId = null;
   const all = Object.entries(data.players)
     .map(([id, p]) => ({ id, name: p.name, total: stats(data, id).total }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  box.replaceChildren(head('Players'),
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  box.replaceChildren(head('Leaderboard'),
     ...all.map(p => {
       const line = row(p.name, signed(p.total), tone(p.total));
       line.style.cursor = 'pointer';
@@ -190,6 +245,8 @@ function showList(data) {
 }
 
 function showProfile(data, id) {
+  currentLeaderboardData = data;
+  currentProfileId = id;
   const p = data.players[id];
   const { games, line, total } = stats(data, id);
   const edit = btn(`Starting amount: ${signed(p.start)} (edit)`, run(async () => {
@@ -207,7 +264,7 @@ function showProfile(data, id) {
     row('Best night', games.length ? signed(Math.max(...games)) : '–'),
     row('Worst night', games.length ? signed(Math.min(...games)) : '–'),
     edit);
-  if (!games.length) box.append(confirmTap(btn('Remove player'), () => true, run(async () => {
+  if (!games.length && isAdmin()) box.append(confirmTap(btn('Remove player'), () => true, run(async () => {
     if (!await adminLogin()) return;
     await fb.updateDoc(fb.ref, { [`players.${id}`]: fb.deleteField() });
     delete data.players[id];
@@ -235,10 +292,16 @@ async function open() {
   showList(await read());
 }
 
-// Add the buttons to the page
+// Add the buttons to the page. Sign-in stays available even when no delete controls are shown.
 const top = el('div', { className: 'row' });
 $('clear').before(top);
-top.append(btn('Players', run(open), ''), $('clear'));
+accessButton = btn('Sign in', run(manageAccess), '');
+top.append(btn('Leaderboard', run(open), ''), accessButton, $('clear'));
+$('clear').hidden = true;
+refreshAccess();
+
+// Restore an existing Firebase session so the correct controls are shown immediately.
+load().then(() => fb.auth.authStateReady()).then(refreshAccess).catch(() => {});
 const saveButton = btn('Save night', async () => {
   saveButton.disabled = true;
   await run(save)();

@@ -178,7 +178,7 @@ function confirmTap(button, needed, action, ask) {
   return button;
 }
 
-const xButton = () => el('button', { className: 'x', textContent: '✕' });
+const xButton = () => el('button', { className: 'x destructive', textContent: '✕' });
 
 function moneyInput(value, placeholder, onChange) {
   const input = el('input', { value, placeholder, inputMode: 'decimal' });
@@ -191,17 +191,21 @@ function render() {
     const name = el('input', { value: p.name, placeholder: `Player ${i + 1}` });
     name.oninput = () => { p.name = name.value; update(); };
 
-    const remove = confirmTap(xButton(),
+    const remove = window.pokerIsAdmin?.() === true ? confirmTap(xButton(),
       () => p.name || p.out || p.buys.some(Boolean),
-      () => { players.splice(i, 1); render(); }, '?');
+      () => { players.splice(i, 1); render(); }, '?') : null;
 
     const buys = el('div', { className: 'row' });
     p.buys.forEach((value, j) => {
-      const del = confirmTap(xButton(), () => p.buys[j] !== '', () => {
-        if (p.buys.length > 1) p.buys.splice(j, 1); else p.buys[0] = '';
-        render();
-      }, '?');
-      buys.append(el('div', { className: 'buy' }, moneyInput(value, '$', v => p.buys[j] = v), del));
+      const buyRow = el('div', { className: 'buy' }, moneyInput(value, '$', v => p.buys[j] = v));
+      if (window.pokerIsAdmin?.() === true) {
+        const del = confirmTap(xButton(), () => p.buys[j] !== '', () => {
+          if (p.buys.length > 1) p.buys.splice(j, 1); else p.buys[0] = '';
+          render();
+        }, '?');
+        buyRow.append(del);
+      }
+      buys.append(buyRow);
     });
 
     const more = el('button', { className: 'soft', textContent: '+ Buy-in' });
@@ -216,8 +220,11 @@ function render() {
     const cash = moneyInput(p.out, '$0', v => p.out = v);
     cash.className = 'cash';
 
+    const playerHead = el('div', { className: 'row', style: 'flex-wrap:nowrap' }, name);
+    if (remove) playerHead.append(remove);
+
     return el('div', { className: 'card' },
-      el('div', { className: 'row', style: 'flex-wrap:nowrap' }, name, remove),
+      playerHead,
       el('p', { className: 'label' }, 'Buy-ins ', el('strong', { className: 'total' })),
       buys,
       el('p', { className: 'label' }, 'Final total (cash out)'),
@@ -276,7 +283,7 @@ function update() {
 }
 
 $('add').onclick = () => { players.push(blank()); render(); };
-confirmTap($('clear'), () => true, () => { players = [blank(), blank()]; render(); }, 'Tap again');
+confirmTap($('clear'), () => true, () => { if (window.pokerIsAdmin?.() === true) { players = [blank(), blank()]; render(); } }, 'Tap again');
 render();
 
 // Donk Clock

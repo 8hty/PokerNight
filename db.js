@@ -7,6 +7,7 @@ const config = {
   appId: '1:349533141381:web:f61f00ee4bbaa536c5ecec'
 };
 const EMAIL = 'group@pokernight.app'; // the one shared account
+const ADMIN = 'admin@pokernight.app'; // only this one can remove things
 
 let fb;
 async function load() {
@@ -32,6 +33,15 @@ async function login() {
   const password = prompt('Group password');
   if (!password) return false;
   await fb.signIn(fb.auth, EMAIL, password);
+  return true;
+}
+
+async function adminLogin() {
+  await fb.auth.authStateReady();
+  if (fb.auth.currentUser?.email === ADMIN) return true;
+  const password = prompt('Admin password');
+  if (!password) return false;
+  await fb.signIn(fb.auth, ADMIN, password);
   return true;
 }
 
@@ -87,9 +97,10 @@ async function save() {
   const fresh = list.filter(r => !findId(data, r.name)).map(r => r.name);
   if (fresh.length && !confirm(`Add as new players: ${fresh.join(', ')}?`)) return;
 
-  // Saving again within 12 hours updates the same night
+  // Saving again updates the same night until Clear is pressed
   let night = players.find(p => p.night)?.night;
-  if (!night || Date.now() - night.slice(1) > 12 * 3600e3) night = 'n' + Date.now();
+  if (night && data.nights[night] && !confirm(`Update the night saved ${day(+night.slice(1))}? For a new game, tap Cancel, then Clear.`)) return;
+  if (!night || !data.nights[night]) night = 'n' + Date.now();
 
   const net = {}, fields = [`nights.${night}`];
   for (const r of list) {
@@ -131,17 +142,41 @@ function stats(data, id) {
 function graph(v) {
   if (v.length < 2) v = [v[0], v[0]];
   const hi = Math.max(0, ...v), lo = Math.min(0, ...v);
-  const y = c => 115 - (c - lo) / (hi - lo || 1) * 110;
-  const points = v.map((c, i) => `${i * 300 / (v.length - 1)},${y(c)}`).join(' ');
-  return `<svg viewBox="0 0 300 120" width="100%" aria-label="Running total">
-    <line x1="0" x2="300" y1="${y(0)}" y2="${y(0)}" stroke="var(--edge)" stroke-dasharray="4"/>
+  const raw = (hi - lo || 400) / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = mag * [1, 2, 5, 10].find(m => m * mag >= raw);
+  const bottom = Math.floor(lo / step) * step;
+  const top = Math.max(Math.ceil(hi / step) * step, bottom + step);
+  const y = c => 130 - (c - bottom) / (top - bottom) * 120;
+  let axis = '';
+  for (let t = bottom; t <= top; t += step) {
+    axis += `<line x1="48" x2="296" y1="${y(t)}" y2="${y(t)}" stroke="var(--edge)" ${t ? 'stroke-dasharray="3"' : ''}/>
+      <text x="44" y="${y(t) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${t < 0 ? '−' : ''}${money(t)}</text>`;
+  }
+  const points = v.map((c, i) => `${48 + i * 248 / (v.length - 1)},${y(c)}`).join(' ');
+  return `<svg viewBox="0 0 300 140" width="100%" aria-label="Running total in dollars">${axis}
     <polyline points="${points}" fill="none" stroke="var(--${v.at(-1) < 0 ? 'down' : 'up'})" stroke-width="3"/></svg>`;
+}
+
+function nightCard(data, key) {
+  const list = Object.entries(data.nights[key])
+    .map(([id, net]) => ({ name: data.players[id]?.name || 'Removed player', net }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return el('details', { className: 'card' },
+    el('summary', { textContent: `${day(+key.slice(1))}, ${list.length} players`, style: 'cursor:pointer' }),
+    ...list.map(r => row(r.name, signed(r.net), tone(r.net))),
+    confirmTap(el('button', { textContent: 'Delete night', className: 'soft', style: 'margin-top:10px' }), () => true, run(async () => {
+      if (!await adminLogin()) return;
+      await fb.updateDoc(fb.ref, { [`nights.${key}`]: fb.deleteField() });
+      delete data.nights[key];
+      showList(data);
+    }), 'Tap again'));
 }
 
 function showList(data) {
   const all = Object.entries(data.players)
     .map(([id, p]) => ({ id, name: p.name, total: stats(data, id).total }))
-    .sort((a, b) => b.total - a.total);
+    .sort((a, b) => a.name.localeCompare(b.name));
   box.replaceChildren(head('Players'),
     ...all.map(p => {
       const line = row(p.name, signed(p.total), tone(p.total));
@@ -151,14 +186,7 @@ function showList(data) {
     }),
     btn('+ Add player', run(addPlayer)),
     el('p', { className: 'label' }, 'Saved nights'),
-    ...Object.keys(data.nights).sort().reverse().map(key => el('div', { className: 'line' },
-      el('span', { textContent: `${day(+key.slice(1))}, ${Object.keys(data.nights[key]).length} players` }),
-      confirmTap(xButton(), () => true, run(async () => {
-        if (!await login()) return;
-        await fb.updateDoc(fb.ref, { [`nights.${key}`]: fb.deleteField() });
-        delete data.nights[key];
-        showList(data);
-      }), '?'))));
+    ...Object.keys(data.nights).sort().reverse().map(key => nightCard(data, key)));
 }
 
 function showProfile(data, id) {
@@ -180,7 +208,7 @@ function showProfile(data, id) {
     row('Worst night', games.length ? signed(Math.min(...games)) : '–'),
     edit);
   if (!games.length) box.append(confirmTap(btn('Remove player'), () => true, run(async () => {
-    if (!await login()) return;
+    if (!await adminLogin()) return;
     await fb.updateDoc(fb.ref, { [`players.${id}`]: fb.deleteField() });
     delete data.players[id];
     showList(data);

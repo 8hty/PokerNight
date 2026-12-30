@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && request.auth.token.email == 'admin@pokernight.app';
+    }
+
+    function validClubData(data) {
+      return data.keys().hasOnly(['players', 'nights'])
+        && data.get('players', {}) is map
+        && data.get('nights', {}) is map;
+    }
+
+    // Group members may add and edit records, but may not remove an
+    // existing player or saved-night entry from the shared club document.
+    function groupUpdateKeepsExistingRecords() {
+      let oldPlayers = resource.data.get('players', {});
+      let oldNights = resource.data.get('nights', {});
+      let newPlayers = request.resource.data.get('players', {});
+      let newNights = request.resource.data.get('nights', {});
+
+      return signedIn()
+        && validClubData(request.resource.data)
+        && newPlayers.keys().hasAll(oldPlayers.keys())
+        && newNights.keys().hasAll(oldNights.keys());
+    }
+
+    match /club/data {
+      allow read: if signedIn();
+      allow create: if signedIn() && validClubData(request.resource.data);
+      allow update: if isAdmin() || groupUpdateKeepsExistingRecords();
+      allow delete: if isAdmin();
+    }
+  }
+}

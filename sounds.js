@@ -3,6 +3,5 @@
 // Put the sound files in the "sounds" folder. Capital letters must match.
 
 const SOUNDS = [
-  { name: 'Airhorn', file: 'airhorn.mp3' },
-  { name: 'Sad trombone', file: 'sad-trombone.mp3' },
+  { name: 'placeholder 1', file: 'placeholder.mp3' },
 ];

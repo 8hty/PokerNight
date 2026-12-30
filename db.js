@@ -21,6 +21,15 @@ function refreshAccess() {
   if (accessButton) accessButton.textContent = admin ? 'Admin access' : email ? 'Group access' : 'Sign in';
   $('clear').hidden = !admin;
   render();
+
+  // Update the open leaderboard/profile immediately when the role changes.
+  if (currentLeaderboardData && !panel.hidden) {
+    if (currentProfileId && currentLeaderboardData.players[currentProfileId]) {
+      showProfile(currentLeaderboardData, currentProfileId);
+    } else {
+      showList(currentLeaderboardData);
+    }
+  }
 }
 
 async function load() {
@@ -70,7 +79,7 @@ async function manageAccess() {
   await fb.auth.authStateReady();
   const current = fb.auth.currentUser;
   const choice = prompt(
-    'Choose access:\\n1. Group access (add players and edit starting totals)\\n2. Admin access (includes deletion)\\n3. Sign out',
+    'Choose access:\n1. Group access (add players and edit starting totals)\n2. Admin access (includes deletion)\n3. Sign out',
     current?.email === ADMIN ? '2' : '1'
   );
   if (choice === '1') {
@@ -160,6 +169,8 @@ async function save() {
 // Players screen
 const panel = el('div', { className: 'overlay', hidden: true });
 const box = el('div', { className: 'clock' });
+let currentLeaderboardData = null;
+let currentProfileId = null;
 panel.append(box);
 document.body.append(panel);
 
@@ -216,6 +227,8 @@ function nightCard(data, key) {
 }
 
 function showList(data) {
+  currentLeaderboardData = data;
+  currentProfileId = null;
   const all = Object.entries(data.players)
     .map(([id, p]) => ({ id, name: p.name, total: stats(data, id).total }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
@@ -232,6 +245,8 @@ function showList(data) {
 }
 
 function showProfile(data, id) {
+  currentLeaderboardData = data;
+  currentProfileId = id;
   const p = data.players[id];
   const { games, line, total } = stats(data, id);
   const edit = btn(`Starting amount: ${signed(p.start)} (edit)`, run(async () => {

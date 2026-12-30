@@ -6,8 +6,7 @@ const config = {
   projectId: 'poker-night-3bb44',
   appId: '1:349533141381:web:f61f00ee4bbaa536c5ecec'
 };
-const EMAIL = 'group@pokernight.app'; // the one shared account
-const ADMIN = 'admin@pokernight.app'; // only this one can remove things
+const ADMIN = 'admin@pokernight.app'; // only this one can add nights or remove things
 
 let fb;
 async function load() {
@@ -15,7 +14,7 @@ async function load() {
   const url = n => `https://www.gstatic.com/firebasejs/12.0.0/firebase-${n}.js`;
   const [app, auth, fs] = await Promise.all(['app', 'auth', 'firestore-lite'].map(n => import(url(n))));
   const a = app.initializeApp(config);
-  fb = { ...fs, auth: auth.getAuth(a), signIn: auth.signInWithEmailAndPassword, ref: fs.doc(fs.getFirestore(a), 'club', 'data') };
+  fb = { ...fs, auth: auth.getAuth(a), signIn: auth.signInWithEmailAndPassword, signInAnonymously: auth.signInAnonymously, ref: fs.doc(fs.getFirestore(a), 'club', 'data') };
 }
 
 // Everything lives in one record: 1 read to view, 1 write to save
@@ -27,12 +26,11 @@ async function read() {
 }
 const write = (payload, fields) => fb.setDoc(fb.ref, payload, { mergeFields: fields });
 
-async function login() {
+async function passwordlessLogin() {
   await fb.auth.authStateReady();
   if (fb.auth.currentUser) return true;
-  const password = prompt('Group password');
-  if (!password) return false;
-  await fb.signIn(fb.auth, EMAIL, password);
+  // Use Firebase anonymous authentication for ordinary player edits.
+  await fb.signInAnonymously(fb.auth);
   return true;
 }
 
@@ -92,7 +90,7 @@ async function save() {
   if (!list.some(r => r.paid)) return alert('Add buy-ins first');
   if (left > 0) return alert(`${money(left)} isn't cashed out yet`);
   if (list.some(r => !r.p.name.trim())) return alert('Name everyone first');
-  if (!await login()) return;
+  if (!await adminLogin()) return;
   const data = await read();
   const fresh = list.filter(r => !findId(data, r.name)).map(r => r.name);
   if (fresh.length && !confirm(`Add as new players: ${fresh.join(', ')}?`)) return;
@@ -193,7 +191,7 @@ function showProfile(data, id) {
   const p = data.players[id];
   const { games, line, total } = stats(data, id);
   const edit = btn(`Starting amount: ${signed(p.start)} (edit)`, run(async () => {
-    if (!await login()) return;
+    if (!await passwordlessLogin()) return;
     const value = prompt('Starting amount (use - for losses)', p.start / 100);
     if (value === null) return;
     p.start = signedCents(value);
@@ -216,7 +214,7 @@ function showProfile(data, id) {
 }
 
 async function addPlayer() {
-  if (!await login()) return;
+  if (!await passwordlessLogin()) return;
   const name = prompt('Name')?.trim();
   if (!name) return;
   const data = await read();

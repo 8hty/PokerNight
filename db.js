@@ -1,0 +1,219 @@
+// Database add-on: Players screen, Save night, Copy results.
+// The calculator never touches Firebase; it only loads when you open Players or press Save.
+const config = {
+  apiKey: 'AIzaSyAmZO8mVnAF6CEoPUnKmx-RgFekjEEK79A',
+  authDomain: 'poker-night-3bb44.firebaseapp.com',
+  projectId: 'poker-night-3bb44',
+  appId: '1:349533141381:web:f61f00ee4bbaa536c5ecec'
+};
+const EMAIL = 'group@pokernight.app'; // the one shared account
+
+let fb;
+async function load() {
+  if (fb) return;
+  const url = n => `https://www.gstatic.com/firebasejs/12.0.0/firebase-${n}.js`;
+  const [app, auth, fs] = await Promise.all(['app', 'auth', 'firestore-lite'].map(n => import(url(n))));
+  const a = app.initializeApp(config);
+  fb = { ...fs, auth: auth.getAuth(a), signIn: auth.signInWithEmailAndPassword, ref: fs.doc(fs.getFirestore(a), 'club', 'data') };
+}
+
+// Everything lives in one record: 1 read to view, 1 write to save
+async function read() {
+  const d = (await fb.getDoc(fb.ref)).data() || {};
+  const data = { players: d.players || {}, nights: d.nights || {} };
+  suggest(Object.values(data.players).map(p => p.name));
+  return data;
+}
+const write = (payload, fields) => fb.setDoc(fb.ref, payload, { mergeFields: fields });
+
+async function login() {
+  await fb.auth.authStateReady();
+  if (fb.auth.currentUser) return true;
+  const password = prompt('Group password');
+  if (!password) return false;
+  await fb.signIn(fb.auth, EMAIL, password);
+  return true;
+}
+
+const run = fn => async () => {
+  try { await load(); await fn(); }
+  catch (e) { alert(e.code === 'auth/invalid-credential' ? 'Wrong password' : `Didn't work: ${e.code || e.message}`); }
+};
+
+// Name suggestions, kept on the phone
+const names = el('datalist', { id: 'names' });
+document.body.append(names);
+function suggest(list) {
+  names.replaceChildren(...list.map(value => el('option', { value })));
+  try { localStorage.setItem('poker-names', JSON.stringify(list)); } catch {}
+}
+try { suggest(JSON.parse(localStorage.getItem('poker-names')) || []); } catch {}
+document.addEventListener('focusin', e => {
+  if (e.target.matches('#players .card > .row > input')) e.target.setAttribute('list', 'names');
+});
+
+const signed = c => (c < 0 ? '−' : '+') + money(c);
+const signedCents = v => (/[-−]/.test(v) ? -1 : 1) * cents(v);
+const tone = c => c > 0 ? 'up' : c < 0 ? 'down' : '';
+const day = t => new Date(t).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+const newId = () => 'p' + Math.random().toString(36).slice(2, 10);
+const findId = (data, name) => Object.keys(data.players).find(id => data.players[id].name.toLowerCase() === name.toLowerCase());
+
+// Uses the "Send $" amounts already on screen, so tax matches exactly
+function results() {
+  const sent = document.querySelectorAll('#list .line strong');
+  return players
+    .map((p, i) => ({ p, name: p.name.trim() || `Player ${i + 1}`, paid: p.buys.reduce((s, v) => s + cents(v), 0), out: cents(p.out) }))
+    .filter(r => r.paid || r.out)
+    .map((r, k) => ({ ...r, sent: cents(sent[k].textContent) }));
+}
+
+async function copy() {
+  const list = results();
+  if (!list.length) return alert('Nothing to copy yet');
+  const text = [`Poker Night, ${day(Date.now())}`, ...list.map(r => `${r.name}: send ${money(r.sent)} (${signed(r.sent - r.paid)})`)].join('\n');
+  try { await navigator.clipboard.writeText(text); alert('Copied'); }
+  catch { prompt('Copy this', text); }
+}
+
+async function save() {
+  const list = results();
+  const left = list.reduce((s, r) => s + r.paid - r.out, 0);
+  if (!list.some(r => r.paid)) return alert('Add buy-ins first');
+  if (left > 0) return alert(`${money(left)} isn't cashed out yet`);
+  if (list.some(r => !r.p.name.trim())) return alert('Name everyone first');
+  if (!await login()) return;
+  const data = await read();
+  const fresh = list.filter(r => !findId(data, r.name)).map(r => r.name);
+  if (fresh.length && !confirm(`Add as new players: ${fresh.join(', ')}?`)) return;
+
+  // Saving again within 12 hours updates the same night
+  let night = players.find(p => p.night)?.night;
+  if (!night || Date.now() - night.slice(1) > 12 * 3600e3) night = 'n' + Date.now();
+
+  const net = {}, fields = [`nights.${night}`];
+  for (const r of list) {
+    let id = findId(data, r.name);
+    if (!id) {
+      id = newId();
+      data.players[id] = { name: r.name, start: 0 };
+      fields.push(`players.${id}`);
+    }
+    net[id] = (net[id] || 0) + r.sent - r.paid;
+  }
+  await write({ players: data.players, nights: { [night]: net } }, fields);
+  players.forEach(p => p.night = night);
+  update();
+  alert('Night saved ✓');
+}
+
+// Players screen
+const panel = el('div', { className: 'overlay', hidden: true });
+const box = el('div', { className: 'clock' });
+panel.append(box);
+document.body.append(panel);
+
+const btn = (textContent, onclick, className = 'soft') => el('button', { textContent, onclick, className });
+const head = (title, back) => el('div', { className: 'top' },
+  el('h2', { textContent: title }),
+  btn(back ? '←' : '✕', back || (() => panel.hidden = true), 'x'));
+const row = (label, value, className = '') => el('div', { className: 'line' },
+  el('span', { textContent: label }), el('strong', { textContent: value, className }));
+
+function stats(data, id) {
+  const start = data.players[id].start || 0;
+  const games = Object.keys(data.nights).sort().map(k => data.nights[k][id]).filter(v => v !== undefined);
+  let total = start;
+  const line = [start, ...games.map(v => total += v)];
+  return { games, line, total };
+}
+
+function graph(v) {
+  if (v.length < 2) v = [v[0], v[0]];
+  const hi = Math.max(0, ...v), lo = Math.min(0, ...v);
+  const y = c => 115 - (c - lo) / (hi - lo || 1) * 110;
+  const points = v.map((c, i) => `${i * 300 / (v.length - 1)},${y(c)}`).join(' ');
+  return `<svg viewBox="0 0 300 120" width="100%" aria-label="Running total">
+    <line x1="0" x2="300" y1="${y(0)}" y2="${y(0)}" stroke="var(--edge)" stroke-dasharray="4"/>
+    <polyline points="${points}" fill="none" stroke="var(--${v.at(-1) < 0 ? 'down' : 'up'})" stroke-width="3"/></svg>`;
+}
+
+function showList(data) {
+  const all = Object.entries(data.players)
+    .map(([id, p]) => ({ id, name: p.name, total: stats(data, id).total }))
+    .sort((a, b) => b.total - a.total);
+  box.replaceChildren(head('Players'),
+    ...all.map(p => {
+      const line = row(p.name, signed(p.total), tone(p.total));
+      line.style.cursor = 'pointer';
+      line.onclick = () => showProfile(data, p.id);
+      return line;
+    }),
+    btn('+ Add player', run(addPlayer)),
+    el('p', { className: 'label' }, 'Saved nights'),
+    ...Object.keys(data.nights).sort().reverse().map(key => el('div', { className: 'line' },
+      el('span', { textContent: `${day(+key.slice(1))}, ${Object.keys(data.nights[key]).length} players` }),
+      confirmTap(xButton(), () => true, run(async () => {
+        if (!await login()) return;
+        await fb.updateDoc(fb.ref, { [`nights.${key}`]: fb.deleteField() });
+        delete data.nights[key];
+        showList(data);
+      }), '?'))));
+}
+
+function showProfile(data, id) {
+  const p = data.players[id];
+  const { games, line, total } = stats(data, id);
+  const edit = btn(`Starting amount: ${signed(p.start)} (edit)`, run(async () => {
+    if (!await login()) return;
+    const value = prompt('Starting amount (use - for losses)', p.start / 100);
+    if (value === null) return;
+    p.start = signedCents(value);
+    await write({ players: { [id]: p } }, [`players.${id}`]);
+    showProfile(data, id);
+  }));
+  box.replaceChildren(head(p.name, () => showList(data)),
+    el('div', { innerHTML: graph(line) }),
+    row('All-time total', signed(total), tone(total)),
+    row('Nights played', games.length),
+    row('Best night', games.length ? signed(Math.max(...games)) : '–'),
+    row('Worst night', games.length ? signed(Math.min(...games)) : '–'),
+    edit);
+  if (!games.length) box.append(confirmTap(btn('Remove player'), () => true, run(async () => {
+    if (!await login()) return;
+    await fb.updateDoc(fb.ref, { [`players.${id}`]: fb.deleteField() });
+    delete data.players[id];
+    showList(data);
+  }), 'Tap again'));
+}
+
+async function addPlayer() {
+  if (!await login()) return;
+  const name = prompt('Name')?.trim();
+  if (!name) return;
+  const data = await read();
+  if (findId(data, name)) return alert('That name is taken');
+  const value = prompt('Winnings from before (use - for losses)', '0');
+  if (value === null) return;
+  const id = newId();
+  data.players[id] = { name, start: signedCents(value) };
+  await write({ players: data.players }, [`players.${id}`]);
+  showList(data);
+}
+
+async function open() {
+  box.replaceChildren(head('Loading…'));
+  panel.hidden = false;
+  showList(await read());
+}
+
+// Add the buttons to the page
+const top = el('div', { className: 'row' });
+$('clear').before(top);
+top.append(btn('Players', run(open), ''), $('clear'));
+const saveButton = btn('Save night', async () => {
+  saveButton.disabled = true;
+  await run(save)();
+  saveButton.disabled = false;
+});
+$('status').after(el('div', { className: 'row', style: 'margin-top:12px' }, btn('Copy results', copy), saveButton));
